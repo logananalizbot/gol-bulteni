@@ -8,6 +8,7 @@ jobs:
         run: |
           python3 - <<'EOF'
           import json, os, datetime as dt, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
 
           LIGLER = ["eng.1","eng.2","esp.1","esp.2","ger.1","ger.2","ita.1","fra.1",
                     "tur.1","sco.1","swe.1","ned.1","bel.1","por.1","bra.1"]
@@ -25,9 +26,13 @@ jobs:
                       hata = str(e)
               raise RuntimeError(hata)
 
-          def maclar(lig, aralik, durum):
-              veri = al(lig, f"scoreboard?dates={aralik}&limit=200")
-              return [m for m in veri.get("events", []) if m["status"]["type"]["state"] == durum]
+          def maclar(lig, ilk, gun, durum):
+              tarihler = [ilk + dt.timedelta(days=i) for i in range(gun)]
+              def bir(t):
+                  return al(lig, f"scoreboard?dates={t:%Y%m%d}").get("events", [])
+              with ThreadPoolExecutor(8) as havuz:
+                  gunler = list(havuz.map(bir, tarihler))
+              return [m for g in gunler for m in g if m["status"]["type"]["state"] == durum]
 
           def ilk_yari(lig, mac):
               s = al(lig, f"summary?event={mac['id']}")
@@ -42,20 +47,18 @@ jobs:
               adlar = {(o.get("provider") or {}).get("name", "?") for o in liste}
               return ", ".join(sorted(adlar)) or "YOK"
 
-          bugun = dt.date.today()
-          ileri = f"{bugun:%Y%m%d}-{bugun + dt.timedelta(days=14):%Y%m%d}"
           satirlar = ["| Lig | Kasim 2026 mac | Kasim 2025 mac | Ilk yari | Gelecek 14 gun | Oran |",
                       "|---|---|---|---|---|---|"]
 
           for lig in LIGLER:
               h = ["-"] * 5
               try:
-                  gecmis = maclar(lig, "20261001-20261130", "post")
-                  eski = maclar(lig, "20251001-20251130", "post")
+                  gecmis = maclar(lig, dt.date(2026, 11, 1), 30, "post")
+                  eski = maclar(lig, dt.date(2025, 11, 1), 30, "post")
                   h[0], h[1] = len(gecmis), len(eski)
                   if gecmis:
                       h[2] = ilk_yari(lig, gecmis[-1])
-                  gelecek = maclar(lig, ileri, "pre")
+                  gelecek = maclar(lig, dt.date.today(), 14, "pre")
                   h[3] = len(gelecek)
                   if gelecek:
                       h[4] = oran(lig, gelecek[0])
