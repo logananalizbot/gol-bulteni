@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="tr" translate="no"><head><meta charset="utf-8">
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1d2250">
+<link rel="manifest" href="manifest.json">
+<title>Gol Bülteni</title>
+<style>
+:root{--bg:#f1f1f7;--fg:#171a33;--card:#fff;--line:#d9dbe8;--top:#1d2250;--acc:#c6f135;--box:#e7e9f4;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0d0f20;--fg:#e9eaf5;--card:#171a33;--line:#2b2f52;--box:#232750;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.35 system-ui,sans-serif;padding-bottom:4.5rem}
+header{position:sticky;top:0;background:var(--top);color:#fff;padding:calc(env(safe-area-inset-top) + .6rem) .7rem .5rem;z-index:2}
+header b{font-size:1.15rem}header small{display:block;opacity:.75}
+.chips{display:flex;gap:.4rem;overflow-x:auto;margin-top:.5rem}
+button,select{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+.chips button{padding:.35rem .8rem;border-radius:99px;background:#ffffff1f;white-space:nowrap}
+.chips button.on{background:var(--acc);color:#171a33;font-weight:700}
+h2{font-size:.85rem;margin:.8rem .7rem .3rem;opacity:.7}
+.mac{background:var(--card);border-bottom:1px solid var(--line);padding:.5rem .7rem}
+.ust{display:flex;justify-content:space-between;gap:.5rem;font-weight:600}
+.saat{opacity:.65;font-weight:400;font-size:.85rem}
+.kutular{display:flex;gap:.3rem;margin-top:.35rem}
+.k{flex:1;background:var(--box);border-radius:6px;text-align:center;padding:.2rem;min-width:0}
+.k span{display:block;font-size:.7rem;opacity:.7}.k b{display:block;font-size:1.05rem}.k i{font-style:normal;font-size:.75rem;opacity:.75}
+.k.tut{background:#1f8a4c;color:#fff}.k.yat{background:#b9343f;color:#fff}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:.3rem;padding:0 .7rem}
+table{width:100%;border-collapse:collapse;background:var(--card)}
+td,th{padding:.4rem .7rem;border-bottom:1px solid var(--line);text-align:left}
+td:last-child,th:last-child{text-align:right}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--top);color:#fff;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;padding:.9rem}nav button.on{color:var(--acc);font-weight:700}
+details summary{padding:.6rem .7rem;background:var(--card);border-bottom:1px solid var(--line);font-weight:600}
+p{padding:0 .7rem}
+</style></head><body>
+<header><b>Gol Bülteni</b><small id="zaman">Yükleniyor…</small><div class="chips" id="chips"></div></header>
+<main id="ana"></main>
+<nav id="nav"></nav>
+<script>
+const KOK='https://raw.githubusercontent.com/logananalizbot/gol-bulteni/main/data/';
+const LIG={'eng.1':'İngiltere Premier Lig','eng.2':'İngiltere Championship','esp.1':'İspanya La Liga','esp.2':'İspanya La Liga 2','ger.1':'Almanya Bundesliga','ger.2':'Almanya 2. Bundesliga','ita.1':'İtalya Serie A','fra.1':'Fransa Ligue 1','tur.1':'Süper Lig','sco.1':'İskoçya Premiership','swe.1':'İsveç Allsvenskan','ned.1':'Hollanda Eredivisie','bel.1':'Belçika Pro League','por.1':'Portekiz Liga','bra.1':'Brezilya Série A'};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const tz={timeZone:'Europe/Istanbul'};
+const gun=d=>new Date(d).toLocaleDateString('en-CA',tz);
+const saat=d=>new Date(d).toLocaleTimeString('tr-TR',{...tz,hour:'2-digit',minute:'2-digit'});
+const tarih=d=>new Date(d).toLocaleDateString('tr-TR',{...tz,day:'numeric',month:'short'});
+const bugun=(n=0)=>gun(Date.now()+n*864e5);
+let K={},M=null,sekme='Bülten',secGun=bugun(),secLig='',acik=null,alt='Yüzdeler',eski=false;
+
+function sonuc(ad,m){
+  if(m.durum!=='post'||!m.skor)return null;
+  const p=ad.split(' '),iy=p[0]==='IY';
+  if(iy&&!m.iy)return null;
+  const [x,y]=iy?m.iy:m.skor;
+  if(p[0]==='KG')return (x>0&&y>0)===(p[1]==='var');
+  if(p[1]==='1')return x>y;
+  if(p[1]==='X')return x===y;
+  if(p[1]==='2')return x<y;
+  const v=p[0]==='Ev'?x:p[0]==='Dep'?y:x+y;
+  return p[2]==='ust'?v>+p[1]:v<+p[1];
+}
+const etiket=a=>a.replace('ust','üst').replace(/^IY/,'İY');
+function kutu(m,ad,kisa,oran){
+  const v=m.p?m.p[ad]:null,s=v>=70?sonuc(ad,m):null;
+  return `<div class="k ${s===true?'tut':s===false?'yat':''}"><span>${kisa}${s===true?' ✓':s===false?' ✗':''}</span><b>${v==null?'–':'%'+v}</b>${oran?`<i>${oran.toFixed(2)}</i>`:''}</div>`;
+}
+function oranBul(m,ad){
+  const o=m.oran;if(!o)return null;
+  if(ad.startsWith('MS '))return o[ad.slice(3)];
+  const p=ad.split(' ');
+  return p[0]==='Toplam'&&+p[1]===o.cizgi?o[p[2]]:null;
+}
+function satir(id,m){
+  const durum=m.durum==='post'?'MS':m.durum==='in'?'Oynanıyor':m.durum==='ertelendi'?'Ertelendi':saat(m.ko);
+  const skor=m.skor?` ${m.skor[0]}-${m.skor[1]}${m.iy?` <span class="saat">(İY ${m.iy[0]}-${m.iy[1]})</span>`:''}`:'';
+  return `<div class="mac" data-id="${id}"><div class="ust"><span>${esc(m.e)} - ${esc(m.d)}${skor}</span><span class="saat">${sekme==='Geçmiş'?tarih(m.ko)+' ':''}${durum}</span></div>
+  <div class="kutular">${[['MS 1','MS 1'],['MS X','MS X'],['MS 2','MS 2'],['Toplam 2.5 alt','2.5 alt'],['Toplam 2.5 ust','2.5 üst']].map(([a,k])=>kutu(m,a,k,oranBul(m,a))).join('')}</div></div>`;
+}
+function liste(maclar){
+  if(!maclar.length)return '<p>Burada gösterilecek maç yok.</p>';
+  return Object.keys(LIG).map(l=>{
+    const g=maclar.filter(([,m])=>m.lig===l);
+    return g.length?`<h2>${LIG[l]}</h2>`+g.map(([i,m])=>satir(i,m)).join(''):'';
+  }).join('');
+}
+function basari(maclar){
+  const tablo=ms=>{
+    const t={};
+    for(const m of ms)for(const ad in m.p){
+      const s=m.p[ad]>=70?sonuc(ad,m):null;
+      if(s===null)continue;
+      t[ad]=t[ad]||[0,0];t[ad][0]+=s;t[ad][1]++;
+    }
+    const r=Object.entries(t).sort((a,b)=>b[1][1]-a[1][1]);
+    return r.length?'<table><tr><th>Seçenek (%70+)</th><th>Tutan / maç</th></tr>'+r.map(([a,[h,n]])=>`<tr><td>${etiket(a)}</td><td>${h}/${n} · %${Math.round(100*h/n)}</td></tr>`).join('')+'</table>':'<p>Henüz sonuçlanan tahmin yok.</p>';
+  };
+  const blok=(ad,ms)=>`<details data-ad="${ad}"><summary>${ad} (${ms.length} maç)</summary>${tablo(ms)}</details>`;
+  const b=maclar.filter(([,m])=>m.durum==='post'&&m.p).map(([,m])=>m);
+  return blok('Toplam',b)+Object.keys(LIG).map(l=>blok(LIG[l],b.filter(m=>m.lig===l))).join('');
+}
+function gecmisTablo(ms){
+  return ms.length?'<table>'+ms.map(x=>`<tr><td>${tarih(x.t)}</td><td>${esc(x.e)} - ${esc(x.d)}</td><td>${x.ms[0]}-${x.ms[1]}${x.iy?` (${x.iy[0]}-${x.iy[1]})`:''}</td></tr>`).join('')+'</table>':'<p>Veri yok.</p>';
+}
+function detay(m){
+  let h=`<div class="mac"><div class="ust"><span>${esc(m.e)} - ${esc(m.d)}</span><span class="saat">${tarih(m.ko)} ${saat(m.ko)}</span></div></div>`;
+  if(alt==='Yüzdeler'){
+    if(!m.p)return h+'<p>Bu maç için yeterli veri yok (takım başına en az 10 maç gerekir).</p>';
+    const grup=[['Maç sonucu',/^MS/],['İlk yarı',/^IY/],['Toplam gol',/^Toplam/],['Ev sahibi gol',/^Ev/],['Deplasman gol',/^Dep/],['Karşılıklı gol',/^KG/]];
+    for(const [ad,re] of grup){
+      const k=Object.keys(m.p).filter(a=>re.test(a)).sort((a,b)=>a.localeCompare(b));
+      h+=`<h2>${ad}</h2><div class="grid">${k.map(a=>kutu(m,a,etiket(a),oranBul(m,a))).join('')}</div>`;
+    }
+    return h;
+  }
+  if(!M)return h+'<p>Maçlar yükleniyor…</p>';
+  const tum=Object.values((M[m.lig]||{}).mac||{}).filter(x=>x.t<m.ko.slice(0,10)).sort((a,b)=>b.t.localeCompare(a.t));
+  if(alt==='Aralarında')return h+gecmisTablo(tum.filter(x=>(x.e===m.e&&x.d===m.d)||(x.e===m.d&&x.d===m.e)).slice(0,10));
+  return h+[m.e,m.d].map(t=>`<h2>${esc(t)}: son 10 maç</h2>`+gecmisTablo(tum.filter(x=>x.e===t||x.d===t).slice(0,10))).join('');
+}
+function ciz(){
+  const maclar=Object.entries(K).sort((a,b)=>a[1].ko.localeCompare(b[1].ko));
+  const acikOlan=[...document.querySelectorAll('details[open]')].map(d=>d.dataset.ad);
+  let c=[],h='';
+  if(acik){
+    c=['‹ Geri','Yüzdeler','Son maçlar','Aralarında'].map(a=>[a,a===alt]);
+    h=detay(K[acik]);
+  }else if(sekme==='Bülten'){
+    c=[-1,0,1,2,3].map(n=>[['Dün','Bugün','Yarın',tarih(Date.now()+2*864e5),tarih(Date.now()+3*864e5)][n+1],bugun(n)===secGun,bugun(n)]);
+    h=liste(maclar.filter(([,m])=>gun(m.ko)===secGun));
+  }else if(sekme==='Başarı'){h=basari(maclar);}
+  else{
+    c=[['Son 7 gün',!eski],['Tümü',eski]];
+    h=`<p><select id="lig" style="background:var(--card);padding:.5rem;width:100%"><option value="">Tüm ligler</option>${Object.entries(LIG).map(([k,v])=>`<option value="${k}" ${k===secLig?'selected':''}>${v}</option>`).join('')}</select></p>`+
+      liste(maclar.filter(([,m])=>m.durum==='post'&&(eski||gun(m.ko)>=bugun(-7))&&(!secLig||m.lig===secLig)).reverse());
+  }
+  $('chips').innerHTML=c.map(([a,on,v])=>`<button class="${on?'on':''}" data-c="${v||a}">${a}</button>`).join('');
+  $('ana').innerHTML=h;
+  acikOlan.forEach(a=>{const d=document.querySelector(`details[data-ad="${a}"]`);if(d)d.open=true});
+  $('nav').innerHTML=['Bülten','Başarı','Geçmiş'].map(s=>`<button class="${s===sekme?'on':''}" data-s="${s}">${s}</button>`).join('');
+}
+document.addEventListener('click',async e=>{
+  const s=e.target.closest('[data-s]'),c=e.target.closest('[data-c]'),m=e.target.closest('[data-id]');
+  if(s){sekme=s.dataset.s;acik=null;}
+  else if(c){
+    const v=c.dataset.c;
+    if(acik){if(v==='‹ Geri')acik=null;else alt=v;}
+    else if(sekme==='Bülten')secGun=v;
+    else eski=v==='Tümü';
+  }else if(m){acik=m.dataset.id;alt='Yüzdeler';scrollTo(0,0);}
+  else return;
+  ciz();
+  if(acik&&alt!=='Yüzdeler'&&!M){
+    try{M=await(await fetch(KOK+'maclar.json')).json();ciz();}catch{$('ana').innerHTML='<p>Maçlar alınamadı. İnterneti kontrol edip tekrar dene.</p>';}
+  }
+});
+document.addEventListener('change',e=>{if(e.target.id==='lig'){secLig=e.target.value;ciz();}});
+async function yukle(){
+  try{
+    const [t,d]=await Promise.all(['tahmin.json','durum.json'].map(async f=>{const r=await fetch(KOK+f,{cache:'no-cache'});if(!r.ok)throw 0;return r.json();}));
+    K=t;M=null;
+    const fark=(Date.now()-new Date(d.zaman))/36e5;
+    $('zaman').textContent=(fark>3?'⚠ Güncel değil · ':'')+'Son güncelleme: '+tarih(d.zaman)+' '+saat(d.zaman);
+    ciz();
+  }catch{$('zaman').textContent='Veri alınamadı. İnterneti kontrol et.';}
+}
+yukle();setInterval(yukle,3e5);
+</script></body></html>
