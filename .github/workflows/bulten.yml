@@ -1,0 +1,212 @@
+name: Bulten
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7 * * * *"
+permissions:
+  contents: write
+concurrency:
+  group: bulten
+jobs:
+  bulten:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install numpy==2.1.3
+      - name: Bulteni hazirla
+        run: |
+          python3 - <<'EOF'
+          import json, os, datetime as dt, urllib.request
+          import numpy as np
+
+          SIMDI = dt.datetime.now(dt.timezone.utc)
+          BUGUN = SIMDI.date()
+          depo = json.load(open("data/maclar.json"))
+          ayar = json.load(open("data/ayar.json"))
+          TY = "data/tahmin.json"
+          kayit = json.load(open(TY)) if os.path.exists(TY) else {}
+
+          def al(lig, yol):
+              for h in ["site.api.espn.com", "site.web.api.espn.com"]:
+                  try:
+                      r = urllib.request.Request(f"https://{h}/apis/site/v2/sports/soccer/{lig}/{yol}",
+                                                 headers={"User-Agent": "Mozilla/5.0"})
+                      with urllib.request.urlopen(r, timeout=20) as c:
+                          return json.load(c)
+                  except Exception:
+                      pass
+              return None
+
+          K = np.arange(13)
+          X, Y = np.meshgrid(K, K, indexing="ij")
+          FAK = np.cumprod(np.r_[1, np.arange(1, 13)])
+
+          def tau(x, y, l, m, r):
+              s = np.ones(np.broadcast(x, y, l, m).shape)
+              s = np.where((x == 0) & (y == 0), 1 - l * m * r, s)
+              s = np.where((x == 0) & (y == 1), 1 + l * r, s)
+              s = np.where((x == 1) & (y == 0), 1 + m * r, s)
+              return np.where((x == 1) & (y == 1), 1 - r, s)
+
+          def fit(maclar, alan):
+              v = [m for m in maclar if isinstance(m[alan], list)]
+              takim = sorted({m["e"] for m in v} | {m["d"] for m in v})
+              no = {t: i for i, t in enumerate(takim)}
+              n = len(takim)
+              h = np.array([no[m["e"]] for m in v])
+              a = np.array([no[m["d"]] for m in v])
+              x = np.array([m[alan][0] for m in v])
+              y = np.array([m[alan][1] for m in v])
+              w = np.array([0.5 ** ((BUGUN - dt.date.fromisoformat(m["t"])).days / 365) for m in v])
+              hc, sv = np.zeros(n), np.zeros(n)
+              ev, taban = 0.25, 0.0
+              say = lambda i, k: np.bincount(i, weights=k, minlength=n)
+              for _ in range(300):
+                  l = np.exp(taban + hc[h] - sv[a] + ev)
+                  m = np.exp(taban + hc[a] - sv[h])
+                  e, f, p, q = w * (x - l), w * (y - m), w * l, w * m
+                  hc += 0.4 * (say(h, e) + say(a, f) - hc) / (say(h, p) + say(a, q) + 1)
+                  sv += 0.4 * (-say(a, e) - say(h, f) - sv) / (say(a, p) + say(h, q) + 1)
+                  ev += 0.3 * e.sum() / (p.sum() + 1)
+                  taban += 0.3 * (e.sum() + f.sum()) / (p.sum() + q.sum() + 1)
+              l = np.exp(taban + hc[h] - sv[a] + ev)
+              m = np.exp(taban + hc[a] - sv[h])
+              rho = max(np.linspace(-0.2, 0.2, 81),
+                        key=lambda r: (w * np.log(np.clip(tau(x, y, l, m, r), 1e-9, None))).sum())
+              def matris(evs, dep):
+                  i, j = no[evs], no[dep]
+                  l = np.exp(taban + hc[i] - sv[j] + ev)
+                  m = np.exp(taban + hc[j] - sv[i])
+                  M = np.outer(l ** K / FAK, m ** K / FAK)
+                  M = M * np.clip(tau(X, Y, l, m, rho), 0, None)
+                  return M / M.sum()
+              return matris
+
+          def yuzde(M, F):
+              p = {"MS 1": M[X > Y].sum(), "MS X": M[X == Y].sum(), "MS 2": M[X < Y].sum(),
+                   "KG var": M[(X > 0) & (Y > 0)].sum()}
+              for c in (0.5, 1.5, 2.5, 3.5, 4.5):
+                  p[f"Toplam {c} ust"] = M[X + Y > c].sum()
+              for c in (0.5, 1.5, 2.5):
+                  p[f"Ev {c} ust"] = M[X > c].sum()
+                  p[f"Dep {c} ust"] = M[Y > c].sum()
+              p.update({"IY 1": F[X > Y].sum(), "IY X": F[X == Y].sum(), "IY 2": F[X < Y].sum()})
+              for c in (0.5, 1.5):
+                  p[f"IY {c} ust"] = F[X + Y > c].sum()
+              for ad, d in p.items():
+                  d = min(max(float(d), 1e-6), 1 - 1e-6)
+                  a, b = ayar[ad]
+                  p[ad] = 1 / (1 + np.exp(-(a + b * np.log(d / (1 - d)))))
+              for g in ("MS", "IY"):
+                  uc = [f"{g} {k}" for k in "1X2"]
+                  top = sum(p[k] for k in uc)
+                  for k in uc:
+                      p[k] /= top
+              for ad in list(p):
+                  if ad.endswith("ust"):
+                      p[ad[:-3] + "alt"] = 1 - p[ad]
+              p["KG yok"] = 1 - p["KG var"]
+              return {k: round(float(v) * 100) for k, v in p.items()}
+
+          def ondalik(v):
+              if isinstance(v, dict):
+                  v = v.get("moneyLine", v.get("odds"))
+              if v is None:
+                  return None
+              try:
+                  a = 100.0 if str(v).upper() == "EVEN" else float(v)
+              except ValueError:
+                  return None
+              if a == 0:
+                  return None
+              return round(1 + a / 100 if a > 0 else 1 + 100 / -a, 2)
+
+          def oran(lig, mid):
+              s = al(lig, f"summary?event={mid}") or {}
+              for o in (s.get("pickcenter") or []) + (s.get("odds") or []):
+                  if not o or "draft" not in str((o.get("provider") or {}).get("name", "")).lower().replace(" ", ""):
+                      continue
+                  r = {"1": ondalik(o.get("homeTeamOdds")), "X": ondalik(o.get("drawOdds")),
+                       "2": ondalik(o.get("awayTeamOdds")), "cizgi": o.get("overUnder"),
+                       "ust": ondalik(o.get("overOdds")), "alt": ondalik(o.get("underOdds"))}
+                  if r["1"]:
+                      return r
+              return None
+
+          rapor = ["| Lig | Yaklasan | Yuzdeli | Oranli |", "|---|---|---|---|"]
+          for lig, d in depo.items():
+              olay = {}
+              for i in range(-4, 4):
+                  g = BUGUN + dt.timedelta(i)
+                  for e in (al(lig, f"scoreboard?dates={g:%Y%m%d}") or {}).get("events", []):
+                      olay[e["id"]] = e
+              bekleyen = []
+              for mid, e in olay.items():
+                  tip = e["status"]["type"]
+                  t = {c["homeAway"]: c for c in e["competitions"][0]["competitors"]}
+                  evs, dep = t["home"]["team"]["displayName"], t["away"]["team"]["displayName"]
+                  ko = dt.datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
+                  r = kayit.get(mid, {"p": None, "oran": None})
+                  r.update({"lig": lig, "ko": e["date"], "e": evs, "d": dep, "durum": tip["state"]})
+                  if tip["state"] == "post" and not tip.get("completed"):
+                      r["durum"] = "ertelendi"
+                  if tip["state"] != "pre":
+                      r["skor"] = [int(t["home"].get("score") or 0), int(t["away"].get("score") or 0)]
+                  if tip.get("completed") and not any(x in tip.get("name", "") for x in ("AET", "PEN")):
+                      m = d["mac"].get(mid)
+                      if not m or not isinstance(m.get("iy"), list):
+                          s = al(lig, f"summary?event={mid}")
+                          iy = None
+                          try:
+                              c = {x["homeAway"]: x for x in s["header"]["competitions"][0]["competitors"]}
+                              iy = [int(float(c[k]["linescores"][0].get("value", c[k]["linescores"][0].get("displayValue"))))
+                                    for k in ("home", "away")]
+                          except Exception:
+                              pass
+                          m = {"t": e["date"][:10], "e": evs, "d": dep, "ms": r["skor"], "iy": iy}
+                          d["mac"][mid] = m
+                      r["iy"] = m["iy"]
+                  if tip["state"] == "pre" and ko > SIMDI:
+                      bekleyen.append((mid, r))
+                      kayit[mid] = r
+                  elif mid in kayit:
+                      kayit[mid] = r
+              yuzdeli = oranli = 0
+              if bekleyen:
+                  gecmis = list(d["mac"].values())
+                  tam, yari = fit(gecmis, "ms"), fit(gecmis, "iy")
+                  say = {}
+                  for m in gecmis:
+                      if isinstance(m["iy"], list):
+                          for tk in (m["e"], m["d"]):
+                              say[tk] = say.get(tk, 0) + 1
+                  for mid, r in bekleyen:
+                      if min(say.get(r["e"], 0), say.get(r["d"], 0)) >= 10:
+                          r["p"] = yuzde(tam(r["e"], r["d"]), yari(r["e"], r["d"]))
+                          yuzdeli += 1
+                      son = r.get("oran_t")
+                      if not son or SIMDI - dt.datetime.fromisoformat(son) > dt.timedelta(minutes=110):
+                          yeni = oran(lig, mid)
+                          if yeni:
+                              r["oran"], r["oran_t"] = yeni, SIMDI.isoformat()
+                      oranli += bool(r["oran"])
+              rapor.append(f"| {lig} | {len(bekleyen)} | {yuzdeli} | {oranli} |")
+              print(rapor[-1], flush=True)
+
+          json.dump(depo, open("data/maclar.json", "w"), separators=(",", ":"))
+          json.dump(kayit, open(TY, "w"), separators=(",", ":"))
+          json.dump({"zaman": SIMDI.isoformat()}, open("data/durum.json", "w"))
+          open(os.environ["GITHUB_STEP_SUMMARY"], "w").write("\n".join(rapor))
+          EOF
+      - name: Kaydet
+        run: |
+          git config user.name "gol-bulteni"
+          git config user.email "actions@github.com"
+          git add data
+          git diff --cached --quiet || git commit -m "Bulten guncellendi"
+          git pull --rebase
+          git push
