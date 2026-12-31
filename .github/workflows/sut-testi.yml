@@ -1,0 +1,207 @@
+name: Sut Testi
+on: workflow_dispatch
+permissions:
+  contents: write
+concurrency:
+  group: bulten
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install numpy==2.1.3
+      - name: Sutlari cek ve sina
+        run: |
+          python3 - <<'EOF'
+          import json, os, datetime as dt, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+          import numpy as np
+
+          depo = json.load(open("data/maclar.json"))
+          sutlar = json.load(open("data/sut.json")) if os.path.exists("data/sut.json") else {}
+          K = np.arange(13)
+          X, Y = np.meshgrid(K, K, indexing="ij")
+          FAK = np.cumprod(np.r_[1, np.arange(1, 13)])
+
+          def cek(is_):
+              lig, mid = is_
+              for h in ["site.api.espn.com", "site.web.api.espn.com"]:
+                  try:
+                      r = urllib.request.Request(f"https://{h}/apis/site/v2/sports/soccer/{lig}/summary?event={mid}",
+                                                 headers={"User-Agent": "Mozilla/5.0"})
+                      with urllib.request.urlopen(r, timeout=20) as c:
+                          s = json.load(c)
+                  except Exception:
+                      continue
+                  try:
+                      t = {x["team"]["displayName"]: {i["name"]: i.get("displayValue") for i in x["statistics"]}
+                           for x in s["boxscore"]["teams"]}
+                      return {ad: [int(float(v["shotsOnTarget"])), int(float(v["totalShots"]))] for ad, v in t.items()}
+                  except Exception:
+                      return {}
+              return None
+
+          eksik = [(l, i) for l, d in depo.items() for i in d["mac"] if i not in sutlar]
+          with ThreadPoolExecutor(8) as havuz:
+              for (l, i), s in zip(eksik, havuz.map(cek, eksik)):
+                  if s is not None:
+                      sutlar[i] = s
+          json.dump(sutlar, open("data/sut.json", "w"), separators=(",", ":"))
+
+
+          def tau(x, y, l, m, r):
+              s = np.ones(np.broadcast(x, y, l, m).shape)
+              s = np.where((x == 0) & (y == 0), 1 - l * m * r, s)
+              s = np.where((x == 0) & (y == 1), 1 + l * r, s)
+              s = np.where((x == 1) & (y == 0), 1 + m * r, s)
+              return np.where((x == 1) & (y == 1), 1 - r, s)
+
+          def fit(maclar, alan, tarih):
+              v = [m for m in maclar if isinstance(m[alan], list)]
+              if len(v) < 30:
+                  return None
+              takim = sorted({m["e"] for m in v} | {m["d"] for m in v})
+              no = {t: i for i, t in enumerate(takim)}
+              n = len(takim)
+              h = np.array([no[m["e"]] for m in v])
+              a = np.array([no[m["d"]] for m in v])
+              x = np.array([m[alan][0] for m in v], dtype=float)
+              y = np.array([m[alan][1] for m in v], dtype=float)
+              gx = np.array([m["ms"][0] for m in v]); gy = np.array([m["ms"][1] for m in v])
+              w = np.array([0.5 ** ((tarih - dt.date.fromisoformat(m["t"])).days / 365) for m in v])
+              hc, sv = np.zeros(n), np.zeros(n)
+              ev, taban = 0.25, 0.0
+              say = lambda i, k: np.bincount(i, weights=k, minlength=n)
+              for _ in range(300):
+                  l = np.exp(taban + hc[h] - sv[a] + ev)
+                  m = np.exp(taban + hc[a] - sv[h])
+                  e, f, p, q = w * (x - l), w * (y - m), w * l, w * m
+                  hc += 0.4 * (say(h, e) + say(a, f) - hc) / (say(h, p) + say(a, q) + 1)
+                  sv += 0.4 * (-say(a, e) - say(h, f) - sv) / (say(a, p) + say(h, q) + 1)
+                  ev += 0.3 * e.sum() / (p.sum() + 1)
+                  taban += 0.3 * (e.sum() + f.sum()) / (p.sum() + q.sum() + 1)
+              l = np.exp(taban + hc[h] - sv[a] + ev)
+              m = np.exp(taban + hc[a] - sv[h])
+              rho = max(np.linspace(-0.2, 0.2, 81),
+                        key=lambda r: (w * np.log(np.clip(tau(gx, gy, l, m, r), 1e-9, None))).sum())
+              def matris(evs, dep):
+                  if evs not in no or dep not in no:
+                      return None
+                  i, j = no[evs], no[dep]
+                  l = np.exp(taban + hc[i] - sv[j] + ev)
+                  m = np.exp(taban + hc[j] - sv[i])
+                  M = np.outer(l ** K / FAK, m ** K / FAK)
+                  M = M * np.clip(tau(X, Y, l, m, rho), 0, None)
+                  return M / M.sum()
+              return matris
+
+          ORAN = [0, 0.25, 0.5, 0.75]
+          ADLAR = ["MS 1", "MS X", "MS 2", "1.5 ust", "2.5 ust", "3.5 ust", "Ev 0.5 ust", "Ev 1.5 ust",
+                   "Dep 0.5 ust", "Dep 1.5 ust", "KG var"]
+          MASKE = [X > Y, X == Y, X < Y, X + Y > 1.5, X + Y > 2.5, X + Y > 3.5, X > 0.5, X > 1.5,
+                   Y > 0.5, Y > 1.5, (X > 0) & (Y > 0)]
+
+          # tah[alpha][donem]: her mac icin 11 olasilik
+          tah = {a: {False: [], True: []} for a in ORAN}
+          ger = {False: [], True: []}
+          bulunan = toplam = 0
+          for lig, d in depo.items():
+              hepsi = []
+              gol = sot = 0
+              for i, m in d["mac"].items():
+                  s = sutlar.get(i) or {}
+                  m = dict(m)
+                  m["sot"] = [s[m["e"]][0], s[m["d"]][0]] if m["e"] in s and m["d"] in s and s[m["e"]][1] + s[m["d"]][1] > 0 else None
+                  hepsi.append(m)
+              hepsi.sort(key=lambda m: m["t"])
+              toplam += len(hepsi)
+              bulunan += sum(m["sot"] is not None for m in hepsi)
+              sinir = "2026-01-01" if lig in ("swe.1", "bra.1") else "2026-07-01"
+              for yeni in (False, True):
+                  donem = [m for m in hepsi if (m["t"] >= sinir) == yeni]
+                  haftalar = {}
+                  for m in donem:
+                      g = dt.date.fromisoformat(m["t"])
+                      haftalar.setdefault(g - dt.timedelta(g.weekday()), []).append(m)
+                  for bas, liste in sorted(haftalar.items()):
+                      say = {}
+                      for m in donem:
+                          if m["t"] < str(bas):
+                              for t in (m["e"], m["d"]):
+                                  say[t] = say.get(t, 0) + 1
+                      sinav = [m for m in liste if min(say.get(m["e"], 0), say.get(m["d"], 0)) >= 10]
+                      if not sinav:
+                          continue
+                      egitim = [m for m in hepsi if m["t"] < str(bas)]
+                      var = [m for m in egitim if m["sot"]]
+                      # isabetli sut basina gol: yalnizca onceki maclardan
+                      cevir = sum(sum(m["ms"]) for m in var) / max(1, sum(sum(m["sot"]) for m in var))
+                      modeller = {}
+                      for a in ORAN:
+                          veri = [dict(m, karma=[(1 - a) * m["ms"][k] + a * cevir * m["sot"][k] for k in (0, 1)]
+                                       if m["sot"] else m["ms"]) for m in egitim]
+                          modeller[a] = fit(veri, "karma", bas)
+                      for m in sinav:
+                          M = {a: f(m["e"], m["d"]) if f else None for a, f in modeller.items()}
+                          if any(v is None for v in M.values()):
+                              continue
+                          for a in ORAN:
+                              tah[a][yeni].append([M[a][q].sum() for q in MASKE])
+                          x, y = m["ms"]
+                          ger[yeni].append([x > y, x == y, x < y, x + y > 1, x + y > 2, x + y > 3, x > 0, x > 1,
+                                            y > 0, y > 1, x > 0 and y > 0])
+              print(lig, "tamam", flush=True)
+
+          logit = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 1e-6)))
+          sig = lambda z: 1 / (1 + np.exp(-z))
+          O = {k: np.array(v, dtype=float) for k, v in ger.items()}
+          P = {}
+          for a in ORAN:
+              eski, yeni = np.array(tah[a][False]), np.array(tah[a][True])
+              P[a] = {False: eski.copy(), True: yeni.copy()}
+              for j in range(len(ADLAR)):
+                  A = np.c_[np.ones(len(eski)), logit(eski[:, j])]
+                  ilk = np.array([0.0, 1.0]); b = ilk.copy()
+                  for _ in range(50):
+                      p = sig(A @ b)
+                      H = (A * (p * (1 - p))[:, None]).T @ A + 5 * np.eye(2)
+                      b += np.linalg.solve(H, A.T @ (O[False][:, j] - p) - 5 * (b - ilk))
+                  for y in (False, True):
+                      src = eski if y is False else yeni
+                      P[a][y][:, j] = sig(b[0] + b[1] * logit(src[:, j]))
+
+          mac_hata = lambda a, y: ((P[a][y] - O[y]) ** 2).mean(axis=1)
+          sec = min(ORAN, key=lambda a: mac_hata(a, False).mean())
+          out = [f"## Sut testi", f"Sut bulunan mac: {bulunan}/{toplam}. Sinav: {len(O[True])} mac (bu sezon)", "",
+                 "| Formul | Gecen sezon hata | Bu sezon hata |", "|---|---|---|"]
+          for a in ORAN:
+              ad = "Yalniz gol (simdiki)" if a == 0 else f"Sut agirligi %{int(a * 100)}"
+              out.append(f"| {ad} | {mac_hata(a, False).mean():.5f} | {mac_hata(a, True).mean():.5f} |")
+          if sec == 0:
+              out += ["", "**Sonuc: sut eklemek gecen sezonda fayda vermedi. Simdiki formul kalsin.**"]
+          else:
+              fark = mac_hata(0, True) - mac_hata(sec, True)
+              rng = np.random.default_rng(1)
+              boot = [rng.choice(fark, len(fark)).mean() for _ in range(2000)]
+              alt = np.percentile(boot, 5)
+              karar = "BELIRGIN DAHA IYI" if alt > 0 else "belirgin bir fark yok, simdiki formul kalsin"
+              out += ["", f"**Gecen sezonun sectigi: sut %{int(sec * 100)}. Bu sezonda: {karar}.**", "",
+                      "| Market (bu sezon) | Yalniz gol | Sutlu |", "|---|---|---|"]
+              for j, ad in enumerate(ADLAR):
+                  h = [((P[a][True][:, j] - O[True][:, j]) ** 2).mean() for a in (0, sec)]
+                  out.append(f"| {ad} | {h[0]:.4f} | {h[1]:.4f} |")
+          open(os.environ["GITHUB_STEP_SUMMARY"], "w").write("\n".join(out))
+
+          EOF
+      - name: Sutlari kaydet
+        run: |
+          git config user.name "gol-bulteni"
+          git config user.email "actions@github.com"
+          git add data/sut.json
+          git diff --cached --quiet || git commit -m "Sut verisi"
+          git pull --rebase
+          git push
