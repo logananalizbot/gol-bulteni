@@ -1,0 +1,49 @@
+name: Sut Bak
+on: workflow_dispatch
+jobs:
+  bak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Sut verisini kontrol et
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+
+          depo = json.load(open("data/maclar.json"))
+
+          def sut(lig, mid):
+              for h in ["site.api.espn.com", "site.web.api.espn.com"]:
+                  try:
+                      r = urllib.request.Request(f"https://{h}/apis/site/v2/sports/soccer/{lig}/summary?event={mid}",
+                                                 headers={"User-Agent": "Mozilla/5.0"})
+                      with urllib.request.urlopen(r, timeout=20) as c:
+                          s = json.load(c)
+                      takim = (s.get("boxscore") or {}).get("teams") or []
+                      say = 0
+                      for t in takim:
+                          v = {x.get("name"): x.get("displayValue") for x in t.get("statistics") or []}
+                          if v.get("shotsOnTarget") not in (None, "") and v.get("totalShots") not in (None, "", "0"):
+                              say += 1
+                      return say == 2
+                  except Exception:
+                      pass
+              return None
+
+          out = ["| Lig | Gecen sezon | Bu sezon |", "|---|---|---|"]
+          havuz = ThreadPoolExecutor(8)
+          for lig, d in depo.items():
+              sinir = "2026-01-01" if lig in ("swe.1", "bra.1") else "2026-07-01"
+              sirali = sorted(d["mac"].items(), key=lambda x: x[1]["t"])
+              hucre = []
+              for yeni in (False, True):
+                  liste = [i for i, m in sirali if (m["t"] >= sinir) == yeni]
+                  ornek = liste[::max(1, len(liste) // 20)][:20]
+                  cevap = [c for c in havuz.map(lambda i: sut(lig, i), ornek) if c is not None]
+                  hucre.append(f"{sum(cevap)}/{len(cevap)}")
+              out.append(f"| {lig} | {hucre[0]} | {hucre[1]} |")
+              print(out[-1], flush=True)
+          open(os.environ["GITHUB_STEP_SUMMARY"], "w").write("\n".join(out))
+          EOF
