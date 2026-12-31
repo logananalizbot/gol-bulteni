@@ -61,9 +61,28 @@ function sonuc(ad,m){
   return p[2]==='ust'?v>+p[1]:v<+p[1];
 }
 const etiket=a=>a.replace('ust','üst').replace(/^IY/,'İY');
+let A=null,bTur='Aralıklar',bLig='',bSec='Toplam 2.5 ust';
+function hucre(lig,ad,b){
+  const t=[0,0,0];
+  for(const l in A.lig)if(!lig||l===lig){const c=(A.lig[l][ad]||{})[b];if(c)c.forEach((x,i)=>t[i]+=x);}
+  return t;
+}
+function piyasa(o,ad){
+  if(!o)return null;
+  const p=ad.split(' ');
+  if(p[0]==='MS'&&o['1']&&o.X&&o['2'])return 100/o[p[1]]/(1/o['1']+1/o.X+1/o['2']);
+  if(p[0]==='Toplam'&&+p[1]===o.cizgi&&o.ust&&o.alt)return 100/o[p[2]]/(1/o.ust+1/o.alt);
+  return null;
+}
 function kutu(m,ad,kisa,oran){
-  const v=m.p?m.p[ad]:null,s=v>=70?sonuc(ad,m):null;
-  return `<div class="k ${s===true?'tut':s===false?'yat':''}"><span>${kisa}${s===true?' ✓':s===false?' ✗':''}</span><b>${v==null?'–':'%'+v}</b>${oran?`<i>${oran.toFixed(2)}</i>`:''}</div>`;
+  const v=m.p?m.p[ad]:null,s=v==null?null:sonuc(ad,m),pz=piyasa(m.oran,ad);
+  let buyuk=v,kayit='';
+  if(v!=null&&A){
+    const b=Math.min(Math.floor(v/5)*5,95),c=hucre(m.lig,ad,b),g=hucre('',ad,b);
+    if(c[0])kayit=`${c[1]}/${c[0]}`;
+    if(A.kullan){const gen=(g[1]+20*(g[0]?g[2]/g[0]:v)/100)/(g[0]+20);buyuk=Math.round(100*(c[1]+20*gen)/(c[0]+20));}
+  }
+  return `<div class="k ${s===true?'tut':s===false?'yat':''}"><span>${kisa}${s===true?' ✓':s===false?' ✗':''}</span><b>${buyuk==null?'–':'%'+buyuk}</b>${v!=null&&A?`<i>sis %${v}${kayit?' · '+kayit:''}</i>`:''}${pz!=null?`<i style="display:block">piy %${Math.round(pz)}</i>`:''}${oran?`<i>${oran.toFixed(2)}</i>`:''}</div>`;
 }
 function oranBul(m,ad){
   const o=m.oran;if(!o)return null;
@@ -84,20 +103,27 @@ function liste(maclar){
     return g.length?`<h2>${LIG[l]}</h2>`+g.map(([i,m])=>satir(i,m)).join(''):'';
   }).join('');
 }
-function basari(maclar){
-  const tablo=ms=>{
-    const t={};
-    for(const m of ms)for(const ad in m.p){
-      const s=m.p[ad]>=70?sonuc(ad,m):null;
-      if(s===null)continue;
-      t[ad]=t[ad]||[0,0];t[ad][0]+=s;t[ad][1]++;
-    }
-    const r=Object.entries(t).sort((a,b)=>b[1][1]-a[1][1]);
-    return r.length?'<table><tr><th>Seçenek (%70+)</th><th>Tutan / maç</th></tr>'+r.map(([a,[h,n]])=>`<tr><td>${etiket(a)}</td><td>${h}/${n} · %${Math.round(100*h/n)}</td></tr>`).join('')+'</table>':'<p>Henüz sonuçlanan tahmin yok.</p>';
-  };
-  const blok=(ad,ms)=>`<details data-ad="${ad}"><summary>${ad} (${ms.length} maç)</summary>${tablo(ms)}</details>`;
-  const b=maclar.filter(([,m])=>m.durum==='post'&&m.p).map(([,m])=>m);
-  return blok('Toplam',b)+Object.keys(LIG).map(l=>blok(LIG[l],b.filter(m=>m.lig===l))).join('');
+function secici(id,liste,sec){
+  return `<p><select id="${id}" style="background:var(--card);padding:.5rem;width:100%">${liste.map(([k,v])=>`<option value="${k}" ${k===sec?'selected':''}>${v}</option>`).join('')}</select></p>`;
+}
+function basari(){
+  if(!A)return '<p>Aralık tablosu henüz hazır değil. GitHub’da Aralik işini bir kez çalıştır.</p>';
+  const ligler=[['','Toplam (tüm ligler)'],...Object.entries(LIG)];
+  let h=secici('blig',ligler,bLig);
+  if(bTur==='Aralıklar'){
+    const adlar=[...new Set(Object.values(A.lig).flatMap(Object.keys))].sort();
+    h+=secici('bsec',adlar.map(a=>[a,etiket(a)]),bSec);
+    let r='';
+    for(let b=0;b<100;b+=5){const [n,t]=hucre(bLig,bSec,b);if(n)r+=`<tr><td>%${b}-${b+5}</td><td>${n}</td><td>${t}</td><td>${n-t}</td><td>%${Math.round(100*t/n)}</td></tr>`;}
+    return h+(r?'<table><tr><th>Sistem</th><th>Maç</th><th>Tuttu</th><th>Yattı</th><th>Gerçek</th></tr>'+r+'</table>':'<p>Kayıt yok.</p>');
+  }
+  const t={};
+  for(const l in A.zit)if(!bLig||l===bLig)for(const a in A.zit[l]){t[a]=t[a]||[0,0,0,0];A.zit[l][a].forEach((x,i)=>t[a][i]+=x);}
+  const r=Object.entries(t).sort((x,y)=>y[1][0]-x[1][0]).map(([a,[n,s,p,g]])=>{
+    const G=100*g/n,fs=Math.abs(s/n-G),fp=Math.abs(p/n-G);
+    return `<tr><td>${etiket(a)}<br><small>${n} maç</small></td><td>%${Math.round(s/n)}</td><td>%${Math.round(p/n)}</td><td>%${Math.round(G)}</td><td>${n<30?'Az veri':fs<fp?'Sistem':'Piyasa'}</td></tr>`;
+  }).join('');
+  return h+'<p>Sistem ile piyasanın 10 puan veya daha fazla ayrıştığı maçlar (bu sezon).</p>'+(r?'<table><tr><th>Seçenek</th><th>Sistem</th><th>Piyasa</th><th>Gerçek</th><th>Yakın</th></tr>'+r+'</table>':'<p>Henüz kayıt yok.</p>');
 }
 function gecmisTablo(ms){
   return ms.length?'<table>'+ms.map(x=>`<tr><td>${tarih(x.t)}</td><td>${esc(x.e)} - ${esc(x.d)}</td><td>${x.ms[0]}-${x.ms[1]}${x.iy?` (${x.iy[0]}-${x.iy[1]})`:''}</td></tr>`).join('')+'</table>':'<p>Veri yok.</p>';
@@ -128,7 +154,7 @@ function ciz(){
   }else if(sekme==='Bülten'){
     c=[-1,0,1,2,3].map(n=>[['Dün','Bugün','Yarın',tarih(Date.now()+2*864e5),tarih(Date.now()+3*864e5)][n+1],bugun(n)===secGun,bugun(n)]);
     h=liste(maclar.filter(([,m])=>gun(m.ko)===secGun));
-  }else if(sekme==='Başarı'){h=basari(maclar);}
+  }else if(sekme==='Başarı'){c=['Aralıklar','Piyasa'].map(a=>[a,a===bTur]);h=basari();}
   else{
     c=[['Son 7 gün',!eski],['Tümü',eski]];
     h=`<p><select id="lig" style="background:var(--card);padding:.5rem;width:100%"><option value="">Tüm ligler</option>${Object.entries(LIG).map(([k,v])=>`<option value="${k}" ${k===secLig?'selected':''}>${v}</option>`).join('')}</select></p>`+
@@ -146,6 +172,7 @@ document.addEventListener('click',async e=>{
     const v=c.dataset.c;
     if(acik){if(v==='‹ Geri')acik=null;else alt=v;}
     else if(sekme==='Bülten')secGun=v;
+    else if(sekme==='Başarı')bTur=v;
     else eski=v==='Tümü';
   }else if(m){acik=m.dataset.id;alt='Yüzdeler';scrollTo(0,0);}
   else return;
@@ -154,11 +181,12 @@ document.addEventListener('click',async e=>{
     try{M=await(await fetch(KOK+'maclar.json')).json();ciz();}catch{$('ana').innerHTML='<p>Maçlar alınamadı. İnterneti kontrol edip tekrar dene.</p>';}
   }
 });
-document.addEventListener('change',e=>{if(e.target.id==='lig'){secLig=e.target.value;ciz();}});
+document.addEventListener('change',e=>{const t=e.target;if(t.id==='lig')secLig=t.value;else if(t.id==='blig')bLig=t.value;else if(t.id==='bsec')bSec=t.value;else return;ciz();});
 async function yukle(){
   try{
     const [t,d]=await Promise.all(['tahmin.json','durum.json'].map(async f=>{const r=await fetch(KOK+f,{cache:'no-cache'});if(!r.ok)throw 0;return r.json();}));
     K=t;M=null;
+    try{const r=await fetch(KOK+'aralik.json',{cache:'no-cache'});if(r.ok)A=await r.json();}catch{}
     const fark=(Date.now()-new Date(d.zaman))/36e5;
     $('zaman').textContent=(fark>3?'⚠ Güncel değil · ':'')+'Son güncelleme: '+tarih(d.zaman)+' '+saat(d.zaman);
     ciz();
