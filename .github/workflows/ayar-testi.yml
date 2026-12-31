@@ -1,0 +1,192 @@
+name: Ayar Testi
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install numpy==2.1.3
+      - name: Ayari ogren ve sina
+        run: |
+          python3 - <<'EOF'
+          import json, os, datetime as dt
+          import numpy as np
+
+          depo = json.load(open("data/maclar.json"))
+          K = np.arange(13)
+          X, Y = np.meshgrid(K, K, indexing="ij")
+          FAK = np.cumprod(np.r_[1, np.arange(1, 13)])
+
+          def tau(x, y, l, m, r):
+              s = np.ones(np.broadcast(x, y, l, m).shape)
+              s = np.where((x == 0) & (y == 0), 1 - l * m * r, s)
+              s = np.where((x == 0) & (y == 1), 1 + l * r, s)
+              s = np.where((x == 1) & (y == 0), 1 + m * r, s)
+              return np.where((x == 1) & (y == 1), 1 - r, s)
+
+          def fit(maclar, alan, tarih):
+              v = [m for m in maclar if isinstance(m[alan], list)]
+              if len(v) < 30:
+                  return None
+              takim = sorted({m["e"] for m in v} | {m["d"] for m in v})
+              no = {t: i for i, t in enumerate(takim)}
+              n = len(takim)
+              h = np.array([no[m["e"]] for m in v])
+              a = np.array([no[m["d"]] for m in v])
+              x = np.array([m[alan][0] for m in v])
+              y = np.array([m[alan][1] for m in v])
+              w = np.array([0.5 ** ((tarih - dt.date.fromisoformat(m["t"])).days / 365) for m in v])
+              hc, sv = np.zeros(n), np.zeros(n)
+              ev, taban = 0.25, 0.0
+              say = lambda i, k: np.bincount(i, weights=k, minlength=n)
+              for _ in range(300):
+                  l = np.exp(taban + hc[h] - sv[a] + ev)
+                  m = np.exp(taban + hc[a] - sv[h])
+                  e, f, p, q = w * (x - l), w * (y - m), w * l, w * m
+                  g1 = say(h, e) + say(a, f) - hc
+                  h1 = say(h, p) + say(a, q) + 1
+                  g2 = -say(a, e) - say(h, f) - sv
+                  h2 = say(a, p) + say(h, q) + 1
+                  hc += 0.4 * g1 / h1
+                  sv += 0.4 * g2 / h2
+                  ev += 0.3 * e.sum() / (p.sum() + 1)
+                  taban += 0.3 * (e.sum() + f.sum()) / (p.sum() + q.sum() + 1)
+              l = np.exp(taban + hc[h] - sv[a] + ev)
+              m = np.exp(taban + hc[a] - sv[h])
+              rho = max(np.linspace(-0.2, 0.2, 81),
+                        key=lambda r: (w * np.log(np.clip(tau(x, y, l, m, r), 1e-9, None))).sum())
+              def matris(evs, dep):
+                  i, j = no[evs], no[dep]
+                  l = np.exp(taban + hc[i] - sv[j] + ev)
+                  m = np.exp(taban + hc[j] - sv[i])
+                  M = np.outer(l ** K / FAK, m ** K / FAK)
+                  M = M * np.clip(tau(X, Y, l, m, rho), 0, None)
+                  return M / M.sum()
+              return matris
+
+          def temel(M, F, ms, iy):
+              x, y = ms
+              s = {}
+              def ekle(ad, mat, maske, sonuc):
+                  s[ad] = (float(mat[maske].sum()), int(sonuc))
+              ekle("MS 1", M, X > Y, x > y); ekle("MS X", M, X == Y, x == y); ekle("MS 2", M, X < Y, x < y)
+              for c in (0.5, 1.5, 2.5, 3.5, 4.5):
+                  ekle(f"Toplam {c} ust", M, X + Y > c, x + y > c)
+              for c in (0.5, 1.5, 2.5):
+                  ekle(f"Ev {c} ust", M, X > c, x > c)
+                  ekle(f"Dep {c} ust", M, Y > c, y > c)
+              ekle("KG var", M, (X > 0) & (Y > 0), x > 0 and y > 0)
+              if F is not None:
+                  hx, hy = iy
+                  ekle("IY 1", F, X > Y, hx > hy); ekle("IY X", F, X == Y, hx == hy); ekle("IY 2", F, X < Y, hx < hy)
+                  for c in (0.5, 1.5):
+                      ekle(f"IY {c} ust", F, X + Y > c, hx + hy > c)
+              return s
+
+          def tahmin(hepsi, hedef):
+              haftalar = {}
+              for m in hedef:
+                  g = dt.date.fromisoformat(m["t"])
+                  haftalar.setdefault(g - dt.timedelta(g.weekday()), []).append(m)
+              sonuc = []
+              for bas, liste in sorted(haftalar.items()):
+                  oynadi = {}
+                  for m in hedef:
+                      if m["t"] < str(bas):
+                          for t in (m["e"], m["d"]):
+                              oynadi[t] = oynadi.get(t, 0) + 1
+                  sinav = [m for m in liste if min(oynadi.get(m["e"], 0), oynadi.get(m["d"], 0)) >= 10]
+                  if not sinav:
+                      continue
+                  egitim = [m for m in hepsi if m["t"] < str(bas)]
+                  tam, yari = fit(egitim, "ms", bas), fit(egitim, "iy", bas)
+                  for m in sinav:
+                      var = yari is not None and isinstance(m["iy"], list)
+                      F = yari(m["e"], m["d"]) if var else None
+                      sonuc.append(temel(tam(m["e"], m["d"]), F, m["ms"], m["iy"]))
+              return sonuc
+
+          ogren, sina = [], []
+          for lig, d in depo.items():
+              hepsi = sorted(d["mac"].values(), key=lambda m: m["t"])
+              sinir = "2026-01-01" if lig in ("swe.1", "bra.1") else "2026-07-01"
+              ogren += tahmin(hepsi, [m for m in hepsi if m["t"] < sinir])
+              sina += tahmin(hepsi, [m for m in hepsi if m["t"] >= sinir])
+              print(lig, "tamam", flush=True)
+
+          logit = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 1e-6)))
+          sig = lambda z: 1 / (1 + np.exp(-z))
+
+          ayar = {}
+          for ad in sorted({k for s in ogren for k in s}):
+              v = np.array([s[ad] for s in ogren if ad in s])
+              A = np.c_[np.ones(len(v)), logit(v[:, 0])]
+              o = v[:, 1]
+              ilk = np.array([0.0, 1.0])
+              b = ilk.copy()
+              for _ in range(50):
+                  p = sig(A @ b)
+                  g = A.T @ (o - p) - 5 * (b - ilk)
+                  H = (A * (p * (1 - p))[:, None]).T @ A + 5 * np.eye(2)
+                  b += np.linalg.solve(H, g)
+              ayar[ad] = [float(b[0]), float(b[1])]
+          json.dump(ayar, open("data/ayar.json", "w"))
+
+          def ac(s, ayarli):
+              p = {}
+              for ad, (deger, o) in s.items():
+                  if ayarli:
+                      a, b = ayar[ad]
+                      deger = float(sig(a + b * logit(deger)))
+                  p[ad] = [deger, o]
+              for grup in ("MS", "IY"):
+                  uc = [f"{grup} {k}" for k in ("1", "X", "2")]
+                  if uc[0] in p:
+                      top = sum(p[k][0] for k in uc)
+                      for k in uc:
+                          p[k][0] /= top
+              for ad, (deger, o) in list(p.items()):
+                  if ad.endswith("ust"):
+                      p[ad[:-3] + "alt"] = [1 - deger, 1 - o]
+                  if ad == "KG var":
+                      p["KG yok"] = [1 - deger, 1 - o]
+              return p
+
+          def topla(ayarli):
+              t = {}
+              for s in sina:
+                  for ad, v in ac(s, ayarli).items():
+                      t.setdefault(ad, []).append(v)
+              return t
+
+          def ozet(v):
+              g = [(p, o) for p, o in v if p >= 0.70]
+              if not g:
+                  return "-"
+              tut = sum(o for _, o in g)
+              return f"{tut}/{len(g)} %{100 * tut / len(g):.0f} (dedi %{100 * sum(p for p, _ in g) / len(g):.0f})"
+
+          hata = lambda v: np.mean([(p - o) ** 2 for p, o in v])
+          once, sonra = topla(False), topla(True)
+          hepsi1 = [x for v in once.values() for x in v]
+          hepsi2 = [x for v in sonra.values() for x in v]
+          out = [f"## Ayar testi: {len(sina)} mac",
+                 f"Genel hata: once {hata(hepsi1):.4f}, sonra {hata(hepsi2):.4f}", "",
+                 "| Market | Ayarsiz %70+ | Ayarli %70+ | Hata once | Hata sonra |", "|---|---|---|---|---|"]
+          for ad in once:
+              out.append(f"| {ad} | {ozet(once[ad])} | {ozet(sonra[ad])} | {hata(once[ad]):.4f} | {hata(sonra[ad]):.4f} |")
+          open(os.environ["GITHUB_STEP_SUMMARY"], "w").write("\n".join(out))
+          EOF
+      - name: Ayari kaydet
+        run: |
+          git config user.name "gol-bulteni"
+          git config user.email "actions@github.com"
+          git add data/ayar.json
+          git diff --cached --quiet || git commit -m "Ayar katsayilari"
+          git push
