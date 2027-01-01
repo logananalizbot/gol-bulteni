@@ -181,6 +181,17 @@ def main():
         gercek = np.concatenate([y[:, sinav].ravel(), 1 - y[:, sinav].ravel()])
         m = secim >= 0.70
         s.append(f"| {ad} | {m.sum()} | %{100*gercek[m].mean():.1f} |")
+    i25 = [ad for ad, _ in MARKET].index("2.5 ust")
+    gercek = y[i25, sinav]
+    s += ["", "## 2.5 UST (sinav 2025/26)",
+          f"Toplam {len(gercek)} mac, 2.5 ust biten {int(gercek.sum())} (%{100*gercek.mean():.1f})", "",
+          "| Formul | Dedigi yuzde | Mac | 2.5 ust tutan | Tutma |", "|---|---|---|---|---|"]
+    for k, ad in enumerate(["Kazanan", "Dixon-Coles"]):
+        tahmin = p[i25, 1 if ad == "Kazanan" else 0]
+        for esik in [0.50, 0.55, 0.60, 0.65, 0.70]:
+            m = tahmin >= esik
+            oran = f"%{100*gercek[m].mean():.1f}" if m.sum() else "-"
+            s.append(f"| {ad} | %{round(esik*100)} ve ustu | {m.sum()} | {int(gercek[m].sum())} | {oran} |")
     metin = "\n".join(s)
     print(metin)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
