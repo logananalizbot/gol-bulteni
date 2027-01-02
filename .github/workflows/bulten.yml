@@ -18,6 +18,8 @@ jobs:
           python-version: "3.12"
       - run: pip install numpy==2.1.3
       - name: Bulteni hazirla
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
         run: |
           python3 - <<'EOF'
           import json, os, datetime as dt, urllib.request
@@ -196,6 +198,89 @@ jobs:
                       oranli += bool(r["oran"])
               rapor.append(f"| {lig} | {len(bekleyen)} | {yuzdeli} | {oranli} |")
               print(rapor[-1], flush=True)
+
+          # --- The Odds API: Premier Lig ek oranlari ---
+          def odds_ek():
+              import difflib, statistics, urllib.parse
+              anahtar = os.environ.get("ODDS_API_KEY")
+              if not anahtar:
+                  return "Odds API: anahtar yok"
+              adaylar = []
+              for mid, r in kayit.items():
+                  if r["lig"] != "eng.1" or r.get("durum") != "pre":
+                      continue
+                  ko = dt.datetime.fromisoformat(r["ko"].replace("Z", "+00:00"))
+                  son = r.get("ek_t")
+                  taze = son and (r.get("ek") or SIMDI - dt.datetime.fromisoformat(son) < dt.timedelta(hours=12))
+                  if SIMDI < ko < SIMDI + dt.timedelta(hours=36) and not taze:
+                      adaylar.append((ko, r))
+              if not adaylar:
+                  return "Odds API: yeni mac yok"
+              kok = "https://api.the-odds-api.com/v4/sports/soccer_epl/events"
+
+              def iste(yol, **p):
+                  p["apiKey"] = anahtar
+                  with urllib.request.urlopen(f"{kok}{yol}?{urllib.parse.urlencode(p)}", timeout=30) as c:
+                      return json.load(c), c.headers.get("x-requests-remaining")
+
+              def sade(s):
+                  return " ".join(w for w in s.lower().replace("&", " ").split() if w not in ("fc", "afc", "and"))
+
+              def benzer(a, b):
+                  return difflib.SequenceMatcher(None, sade(a), sade(b)).ratio()
+
+              olaylar, _ = iste("")
+              dolu, kalan = 0, "?"
+              for ko, r in sorted(adaylar, key=lambda x: x[0]):
+                  uygun = [(benzer(r["e"], o["home_team"]) + benzer(r["d"], o["away_team"]), o) for o in olaylar
+                           if abs((dt.datetime.fromisoformat(o["commence_time"].replace("Z", "+00:00")) - ko).total_seconds()) < 1800]
+                  if not uygun:
+                      continue
+                  puan, o = max(uygun, key=lambda x: x[0])
+                  if puan < 1.2:
+                      continue
+                  v, kalan = iste(f"/{o['id']}/odds", regions="uk,us", oddsFormat="decimal",
+                                  markets="alternate_totals,btts,alternate_team_totals")
+                  top = {}
+                  for b in v.get("bookmakers", []):
+                      g = {}
+                      for m in b.get("markets", []):
+                          for s in m.get("outcomes", []):
+                              ad, cizgi = s.get("name"), s.get("point")
+                              if m["key"] == "btts":
+                                  g.setdefault(("KG var", "KG yok"), {})[0 if ad == "Yes" else 1] = s["price"]
+                                  continue
+                              if cizgi is None or cizgi % 1 != 0.5:
+                                  continue
+                              if m["key"] == "alternate_totals":
+                                  on = "Toplam"
+                              else:
+                                  taraf = s.get("description")
+                                  on = "Ev" if taraf == o["home_team"] else "Dep" if taraf == o["away_team"] else None
+                              if on:
+                                  g.setdefault((f"{on} {cizgi} ust", f"{on} {cizgi} alt"), {})[0 if ad == "Over" else 1] = s["price"]
+                      for cift, f in g.items():
+                          if len(f) == 2:
+                              for i in (0, 1):
+                                  p = (1 / f[i]) / (1 / f[0] + 1 / f[1])
+                                  top.setdefault(cift[i], []).append((f[i], p))
+                  ek = {k: [round(statistics.median(x[0] for x in l), 2),
+                            round(100 * statistics.median(x[1] for x in l), 1)] for k, l in top.items()}
+                  a, b = ek.get("Toplam 3.5 alt"), ek.get("Toplam 1.5 alt")
+                  if a and b and a[1] > b[1]:
+                      ek["Toplam 2-3"] = [None, round(a[1] - b[1], 1)]
+                  r["ek"], r["ek_t"] = ek, SIMDI.isoformat()
+                  dolu += bool(ek)
+                  if kalan is not None and kalan != "?" and float(kalan) < 20:
+                      break
+              return f"Odds API: {len(adaylar)} mac, {dolu} oranli, kalan kredi {kalan}"
+
+          try:
+              ek_not = odds_ek()
+          except Exception as h:
+              ek_not = f"Odds API hatasi: {type(h).__name__} {getattr(h, 'code', '')}"
+          print(ek_not, flush=True)
+          rapor.append("\n" + ek_not)
 
           json.dump(depo, open("data/maclar.json", "w"), separators=(",", ":"))
           json.dump(kayit, open(TY, "w"), separators=(",", ":"))
